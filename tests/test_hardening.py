@@ -1,15 +1,16 @@
 """M12: friendly error pages, every form fed bad input (never a 500), logging, production config, rate limit."""
 
 import logging
+import re
 from collections.abc import Callable, Iterator
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from flask import Flask, abort, request_started
+from flask import Flask, abort, request, request_started
 from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from werkzeug.datastructures import MultiDict
 from werkzeug.test import TestResponse
 
@@ -76,6 +77,10 @@ def test_auth_forms_never_fail(client: FlaskClient, user_a: User, form: str, val
     for field in valid:
         assert _post(client, path, {**valid, field: value}).status_code < 500
     assert _post(client, path, {field: value for field in valid}).status_code < 500
+    assert _post(client, path, {}).status_code < 500  # every field missing
+    # None of it registered anyone or logged anyone in.
+    assert _db.session.scalar(select(func.count()).select_from(User)) == 1
+    assert client.get("/dashboard/").status_code == 302
 
 
 @pytest.mark.parametrize("value", BAD_VALUES)
@@ -141,6 +146,19 @@ def test_nul_character_is_a_400_not_a_500(client: FlaskClient, user_a: User, whe
     assert "Request not accepted" in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize("where", ["form", "query"])
+def test_nul_character_in_a_repeated_field_is_a_400(client: FlaskClient, user_a: User, where: str) -> None:
+    # Only the second value holds the NUL: every value of a repeated field is checked, not just the first.
+    token = csrf_token(client, "/auth/login")
+    pairs = [("next", "/dashboard/"), ("next", "/da\x00sh")]
+    if where == "form":
+        data = MultiDict([("email", "a@example.com"), ("password", "x"), ("csrf_token", token), *pairs])
+        response = client.post("/auth/login", data=data)
+    else:
+        response = client.get("/auth/login", query_string=MultiDict(pairs))
+    assert response.status_code == 400
+
+
 def test_oversized_request_is_a_friendly_413(client: FlaskClient, db: SQLAlchemy) -> None:
     response = client.post("/auth/login", data={"email": "x" * (2 * 1024 * 1024)})
     assert response.status_code == 413
@@ -161,6 +179,37 @@ def test_missing_csrf_token_page(client: FlaskClient, db: SQLAlchemy, caplog: py
     assert "missing or expired CSRF token" in caplog.text
 
 
+@pytest.mark.parametrize("token", ["missing", "forged"])
+@pytest.mark.parametrize("form", ["register", "login", "logout", "new", "edit", "delete"])
+def test_every_post_needs_a_valid_csrf_token(
+    client: FlaskClient, user_a: User, today: date, form: str, token: str
+) -> None:
+    expense = expenses_repo.add(user_a.id, Decimal("5.00"), "other", TODAY, "before")
+    expenses_repo.db.session.commit()
+    logged_in = form in ("logout", "new", "edit", "delete")
+    if logged_in:
+        login(client, "a@example.com")
+    path, data = {
+        "register": FORMS["register"],
+        "login": FORMS["login"],
+        "logout": ("/auth/logout", {}),
+        "new": FORMS["expense"],
+        "edit": (f"/expenses/{expense.id}/edit", {**FORMS["expense"][1], "note": "after"}),
+        "delete": (f"/expenses/{expense.id}/delete", {}),
+    }[form]
+    if token == "forged":
+        csrf_token(client, "/expenses/new" if logged_in else "/auth/login")  # the session holds a real token
+        data = {**data, "csrf_token": "forged"}
+
+    assert client.post(path, data=data).status_code == 400
+
+    # Nothing happened: no new user, the expense untouched, and the login state as it was.
+    _db.session.expire_all()
+    assert _db.session.scalar(select(func.count()).select_from(User)) == 1
+    assert [(e.amount, e.note) for e in expenses_repo.list_for_user(user_a.id)] == [(Decimal("5.00"), "before")]
+    assert (client.get("/dashboard/").status_code == 200) is logged_in
+
+
 def test_403_page(app: Flask) -> None:
     app.add_url_rule("/forbidden-test", "forbidden_test", lambda: abort(403))
     response = app.test_client().get("/forbidden-test")
@@ -177,17 +226,69 @@ def test_405_page(client: FlaskClient, db: SQLAlchemy) -> None:
     assert response.headers["Allow"]
 
 
-def test_404_and_500_pages_still_work(client: FlaskClient, db: SQLAlchemy) -> None:
-    assert "Page not found" in client.get("/nope").get_data(as_text=True)
-
-
 def test_security_headers(client: FlaskClient, db: SQLAlchemy) -> None:
     for path in ("/", "/nope", "/static/css/style.css"):
         response = client.get(path)
         assert response.headers["X-Content-Type-Options"] == "nosniff"
         assert response.headers["X-Frame-Options"] == "DENY"
         assert response.headers["Referrer-Policy"] == "same-origin"
+        assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
         response.close()
+
+
+def test_pages_have_no_inline_scripts_for_the_policy_to_block(client: FlaskClient, user_a: User) -> None:
+    # The policy runs only script files from this site, so no page may rely on an inline script or handler.
+    pages = ["/", "/auth/login", "/auth/register"]
+    login(client, "a@example.com")
+    expense = expenses_repo.add(user_a.id, Decimal("5.00"), "other", date(2026, 1, 5), "")
+    expenses_repo.db.session.commit()
+    pages += ["/dashboard/", "/expenses/", "/expenses/new", f"/expenses/{expense.id}/edit"]
+    for path in pages:
+        html = client.get(path).get_data(as_text=True)
+        assert re.findall(r"<script(?![^>]*\ssrc=)", html) == [], path
+        assert re.findall(r"\son[a-z]+=", html) == [], path
+        assert "javascript:" not in html, path
+
+
+def test_logged_in_pages_are_not_cached(client: FlaskClient, user_a: User) -> None:
+    assert "Cache-Control" not in client.get("/auth/login").headers
+    login(client, "a@example.com")
+    for path in ("/", "/dashboard/", "/expenses/", "/expenses/new", "/nope"):
+        assert client.get(path).headers["Cache-Control"] == "no-store", path
+    # Static files stay cacheable, even while logged in.
+    response = client.get("/static/css/style.css")
+    assert response.headers.get("Cache-Control") != "no-store"
+    response.close()
+
+
+# --- Client address behind a proxy -----------------------------------------------------------------
+
+
+def _remote_addr_app(config_name: str) -> Flask:
+    app = create_app(config_name, TEST_SETTINGS)
+    app.add_url_rule("/remote-addr-test", "remote_addr_test", lambda: request.remote_addr or "")
+    return app
+
+
+def test_production_takes_the_client_address_from_the_proxy(no_env: pytest.MonkeyPatch) -> None:
+    client = _remote_addr_app("production").test_client()
+    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "203.0.113.7"})
+    assert response.get_data(as_text=True) == "203.0.113.7"
+
+
+def test_production_trusts_only_the_last_proxy_hop(no_env: pytest.MonkeyPatch) -> None:
+    # A client can put anything in the header; the proxy appends the real address last.
+    client = _remote_addr_app("production").test_client()
+    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "6.6.6.6, 203.0.113.7"})
+    assert response.get_data(as_text=True) == "203.0.113.7"
+
+
+@pytest.mark.parametrize("config_name", ["development", "testing"])
+def test_without_a_proxy_the_header_is_ignored(no_env: pytest.MonkeyPatch, config_name: str) -> None:
+    client = _remote_addr_app(config_name).test_client()
+    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "203.0.113.7"})
+    assert response.get_data(as_text=True) == "127.0.0.1"
 
 
 # --- Logging ---------------------------------------------------------------------------------------
@@ -241,6 +342,7 @@ def test_production_debug_stays_off_even_with_flask_debug(no_env: pytest.MonkeyP
     no_env.setenv("FLASK_DEBUG", "1")
     app = create_app("production", TEST_SETTINGS)
     assert app.debug is False
+    assert app.testing is False
     assert app.config["SESSION_COOKIE_SECURE"] is True
     assert app.config["SESSION_COOKIE_HTTPONLY"] is True
     assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
@@ -263,7 +365,18 @@ def test_development_allows_a_short_secret_key(no_env: pytest.MonkeyPatch) -> No
 @pytest.fixture
 def limited_client(database_url: str, _schema: None) -> Iterator[FlaskClient]:
     """A client whose app has the rate limit on, with fresh counts."""
-    app = create_app("testing", {**TEST_SETTINGS, "SQLALCHEMY_DATABASE_URI": database_url, "RATELIMIT_ENABLED": True})
+    yield from _limited_client(database_url)
+
+
+@pytest.fixture
+def proxied_limited_client(database_url: str, _schema: None) -> Iterator[FlaskClient]:
+    """The same, with the app behind one proxy, as in production."""
+    yield from _limited_client(database_url, PROXY_COUNT=1)
+
+
+def _limited_client(database_url: str, **overrides: object) -> Iterator[FlaskClient]:
+    settings = {**TEST_SETTINGS, "SQLALCHEMY_DATABASE_URI": database_url, "RATELIMIT_ENABLED": True, **overrides}
+    app = create_app("testing", settings)
     request_started.connect(_empty_g, app, weak=False)
     with app.app_context():
         limiter.reset()
@@ -277,9 +390,19 @@ def limited_client(database_url: str, _schema: None) -> Iterator[FlaskClient]:
     request_started.disconnect(_empty_g, app)
 
 
-def _bad_login(client: FlaskClient) -> TestResponse:
+def _bad_login(client: FlaskClient, headers: dict[str, str] | None = None) -> TestResponse:
     token = csrf_token(client, "/auth/login")
-    return client.post("/auth/login", data={"email": "nobody@example.com", "password": "nope", "csrf_token": token})
+    data = {"email": "nobody@example.com", "password": "nope", "csrf_token": token}
+    return client.post("/auth/login", data=data, headers=headers)
+
+
+def test_behind_the_proxy_each_visitor_has_their_own_limit(proxied_limited_client: FlaskClient) -> None:
+    # Every request reaches the app from the proxy's address; only X-Forwarded-For tells visitors apart.
+    first, second = {"X-Forwarded-For": "203.0.113.1"}, {"X-Forwarded-For": "203.0.113.2"}
+    for _ in range(5):
+        assert _bad_login(proxied_limited_client, first).status_code == 200
+    assert _bad_login(proxied_limited_client, first).status_code == 429
+    assert _bad_login(proxied_limited_client, second).status_code == 200
 
 
 def test_sixth_failed_login_in_a_minute_is_refused(
@@ -295,6 +418,37 @@ def test_sixth_failed_login_in_a_minute_is_refused(
     assert "Rate limit hit: POST /auth/login" in caplog.text
     # Viewing the login page is never limited.
     assert limited_client.get("/auth/login").status_code == 200
+
+
+def _register(client: FlaskClient, email: str) -> TestResponse:
+    data = {"email": email, "password": PASSWORD, "confirm": PASSWORD}
+    return client.post("/auth/register", data={**data, "csrf_token": csrf_token(client, "/auth/register")})
+
+
+def test_sixth_registration_in_a_minute_is_refused(
+    limited_client: FlaskClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Successful and failed attempts both count: 3 new accounts, then 2 "already exists" answers.
+    for number in range(3):
+        assert _register(limited_client, f"new{number}@example.com").status_code == 302
+    for _ in range(2):
+        assert _register(limited_client, "new0@example.com").status_code == 200
+    with caplog.at_level(logging.WARNING):
+        response = _register(limited_client, "new9@example.com")
+    assert response.status_code == 429
+    assert "Too many attempts" in response.get_data(as_text=True)
+    assert "Rate limit hit: POST /auth/register" in caplog.text
+    # Viewing the page is never limited, and the refused attempt created nothing.
+    assert limited_client.get("/auth/register").status_code == 200
+    from app.services import auth
+
+    assert auth.find_by_email("new9@example.com") is None
+
+
+def test_registration_and_login_limits_are_counted_separately(limited_client: FlaskClient) -> None:
+    for number in range(5):
+        assert _register(limited_client, f"sep{number}@example.com").status_code == 302
+    assert _bad_login(limited_client).status_code == 200
 
 
 def test_successful_logins_do_not_count(limited_client: FlaskClient) -> None:

@@ -111,7 +111,8 @@ def update(
     user_id: int, expense_id: int, amount: Decimal, category: str, spent_on: date, note: str = ""
 ) -> Expense | None:
     # The changed expense, or None if it isn't the user's (the caller answers 404).
-    if get_expense(user_id, expense_id) is None:
+    # The repository's update finds the expense itself, so only the id range is checked here.
+    if not 1 <= expense_id <= MAX_EXPENSE_ID:
         return None
     note = note.strip()
     _check(amount, category, spent_on, note)

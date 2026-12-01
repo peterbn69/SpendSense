@@ -19,6 +19,7 @@ bp = Blueprint("auth", __name__)
 logger = logging.getLogger(__name__)
 
 LOGIN_RATE_LIMIT = "5 per minute;20 per hour"
+REGISTER_RATE_LIMIT = "5 per minute;20 per hour"
 
 
 def _counts_against_limit(response: Response) -> bool:
@@ -31,6 +32,7 @@ def inject_logout_form() -> dict[str, LogoutForm]:
 
 
 @bp.route("/register", methods=["GET", "POST"])
+@limiter.limit(REGISTER_RATE_LIMIT, methods=["POST"])
 def register() -> str | Response:
     if current_user.is_authenticated:
         return redirect(url_for("dashboard.index"))

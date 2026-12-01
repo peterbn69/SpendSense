@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import delete
 from werkzeug.test import TestResponse
 
 from app import clock
@@ -56,6 +57,18 @@ def test_pages_require_login(client: FlaskClient, db: SQLAlchemy, path: str) -> 
     response = client.get(path)
     assert response.status_code == 302
     assert response.headers["Location"].startswith("/auth/login")
+
+
+@pytest.mark.parametrize("action", ["new", "edit", "delete"])
+def test_posts_require_login(client: FlaskClient, user_a: User, today: date, action: str) -> None:
+    # A logged-out visitor with a valid CSRF token still can't change anything.
+    expense = _add(user_a, note="before")
+    path = NEW if action == "new" else f"/expenses/{expense.id}/{action}"
+    response = _post(client, path, {**VALID, "note": "after"}, token_from="/auth/login")
+    assert response.status_code == 302
+    assert response.headers["Location"].startswith("/auth/login")
+    expenses_repo.db.session.expire_all()
+    assert [e.note for e in expenses_repo.list_for_user(user_a.id)] == ["before"]
 
 
 def test_nav_links_to_expenses(client_a: FlaskClient) -> None:
@@ -215,11 +228,6 @@ def test_blank_form_shows_every_error(client_a: FlaskClient, user_a: User) -> No
     assert expenses_repo.count_for_user(user_a.id) == 0
 
 
-def test_create_without_csrf_token_rejected(client_a: FlaskClient, user_a: User) -> None:
-    assert client_a.post(NEW, data=VALID).status_code == 400
-    assert expenses_repo.count_for_user(user_a.id) == 0
-
-
 # --- Read ----------------------------------------------------------------------------------------
 
 
@@ -324,12 +332,6 @@ def test_delete_removes_the_expense(client_a: FlaskClient, user_a: User) -> None
     assert _post(client_a, path, token_from=NEW).status_code == 404
 
 
-def test_delete_without_csrf_token_rejected(client_a: FlaskClient, user_a: User) -> None:
-    expense = _add(user_a)
-    assert client_a.post(f"/expenses/{expense.id}/delete").status_code == 400
-    assert expenses_repo.count_for_user(user_a.id) == 1
-
-
 # --- Done when: user B gets a 404 for every one of user A's expense IDs -----------------------------
 
 
@@ -391,4 +393,51 @@ def test_service_update_and_delete_ignore_other_users(user_a: User, user_b: User
     assert expenses.delete(user_b.id, expense.id) is False
     assert expenses.get_expense(user_b.id, expense.id) is None
     assert expenses.get_expense(user_a.id, 2**63) is None
+    # Ids outside BIGINT never reach the database.
+    assert expenses.update(user_a.id, 2**63, Decimal("1.00"), "other", TODAY, "") is None
+    assert expenses.delete(user_a.id, 0) is False
     assert expenses_repo.count_for_user(user_a.id) == 1
+
+
+# --- Rare timing: the service or the database changes its answer after the form checked it ---------
+
+
+@pytest.mark.parametrize("action", ["create", "edit"])
+def test_service_refusing_a_checked_form_shows_the_error(
+    client_a: FlaskClient, user_a: User, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    # E.g. the form saw today's date just before midnight and the service ran just after.
+    expense = _add(user_a, note="before")
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise ExpenseRuleError("spent_on", expenses.DATE_FUTURE_MESSAGE)
+
+    monkeypatch.setattr(expenses, "create" if action == "create" else "update", refuse)
+    path = NEW if action == "create" else f"/expenses/{expense.id}/edit"
+    response = _post(client_a, path, {**VALID, "note": "after"})
+
+    assert response.status_code == 200
+    assert expenses.DATE_FUTURE_MESSAGE.replace("'", "&#39;") in _html(response)
+    expenses_repo.db.session.expire_all()
+    assert [e.note for e in expenses_repo.list_for_user(user_a.id)] == ["before"]
+
+
+@pytest.mark.parametrize("action", ["edit", "delete"])
+def test_expense_deleted_mid_request_is_a_404(
+    client_a: FlaskClient, user_a: User, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    # Another request (say, a second tab) deletes the expense right after this one looked it up.
+    expense = _add(user_a)
+    real_get_expense = expenses.get_expense
+
+    def get_then_vanish(user_id: int, expense_id: int) -> Expense | None:
+        found = real_get_expense(user_id, expense_id)
+        with expenses_repo.db.engine.begin() as other_connection:
+            other_connection.execute(delete(Expense).where(Expense.id == expense_id))
+        return found
+
+    token = csrf_token(client_a, NEW)
+    monkeypatch.setattr(expenses, "get_expense", get_then_vanish)
+    data = {**VALID, "csrf_token": token} if action == "edit" else {"csrf_token": token}
+    assert client_a.post(f"/expenses/{expense.id}/{action}", data=data).status_code == 404
+    assert expenses_repo.count_for_user(user_a.id) == 0

@@ -257,14 +257,6 @@ def test_no_filter_on_an_empty_list(client_a: FlaskClient) -> None:
 # --- The scripts are served ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["running-total.js", "live-validation.js", "category-filter.js"])
-def test_scripts_are_served(client: FlaskClient, name: str) -> None:
-    response = client.get(f"/static/js/{name}")
-    assert response.status_code == 200
-    assert "javascript" in response.content_type
-    response.close()
-
-
 def test_hidden_attribute_beats_display_rules(client: FlaskClient) -> None:
     # The filter and the demo rely on the hidden attribute; a rule like .expense-item { display: grid } would
     # otherwise keep "hidden" items on screen, with or without JS.

@@ -170,30 +170,3 @@ def test_invalid_input_is_rejected(client: FlaskClient, db: SQLAlchemy, fields: 
 
 def test_password_of_exactly_8_characters_is_accepted(client: FlaskClient, db: SQLAlchemy) -> None:
     assert post_register(client, password="12345678", confirm="12345678").status_code == 302
-
-
-def test_missing_fields_do_not_crash(client: FlaskClient, db: SQLAlchemy) -> None:
-    token = csrf_token(client, REGISTER)
-    response = client.post(REGISTER, data={"csrf_token": token})
-    assert response.status_code == 200
-    assert user_count() == 0
-
-
-def test_enormous_input_does_not_crash(client: FlaskClient, db: SQLAlchemy) -> None:
-    big = "x" * 100_000
-    response = post_register(client, email=big + "@x.com", password=big, confirm=big)
-    assert response.status_code in (200, 413)
-    assert user_count() == 0
-
-
-def test_post_without_csrf_token_is_rejected(client: FlaskClient, db: SQLAlchemy) -> None:
-    response = client.post(REGISTER, data={"email": "peter@x.com", "password": PASSWORD, "confirm": PASSWORD})
-    assert response.status_code == 400
-    assert user_count() == 0
-
-
-def test_post_with_wrong_csrf_token_is_rejected(client: FlaskClient, db: SQLAlchemy) -> None:
-    csrf_token(client, REGISTER)  # start a session
-    data = {"email": "peter@x.com", "password": PASSWORD, "confirm": PASSWORD, "csrf_token": "forged"}
-    assert client.post(REGISTER, data=data).status_code == 400
-    assert user_count() == 0

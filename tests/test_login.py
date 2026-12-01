@@ -5,13 +5,12 @@ from argon2 import PasswordHasher
 from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
 
-from app import create_app
 from app.blueprints.auth.forms import LOGIN_FAILED_MESSAGE
 from app.blueprints.auth.routes import safe_next_url
 from app.models import User
 from app.repositories import users
 from app.services import auth
-from tests.conftest import PASSWORD, TEST_SETTINGS, csrf_token, login
+from tests.conftest import PASSWORD, csrf_token, login
 
 DASHBOARD = "/dashboard/"
 LOGIN_FAILED_HTML = LOGIN_FAILED_MESSAGE
@@ -94,16 +93,14 @@ def test_every_login_failure_shows_one_generic_message(
     assert 'role="alert"' in html
     assert password not in html
     assert not is_logged_in(client)
-
-
-def test_wrong_password_and_unknown_email_look_the_same(client: FlaskClient, user_a: User) -> None:
-    def error_box(response_html: str) -> str:
-        start = response_html.index('<p class="form-error"')
-        return response_html[start : response_html.index("</p>", start)]
-
+    # The error box is identical to a wrong password's, so nothing hints at which part was wrong.
     wrong_password = login(client, "a@example.com", "wrong password").get_data(as_text=True)
-    unknown_email = login(client, "nobody@example.com", "wrong password").get_data(as_text=True)
-    assert error_box(wrong_password) == error_box(unknown_email)
+    assert _error_box(html) == _error_box(wrong_password)
+
+
+def _error_box(html: str) -> str:
+    start = html.index('<p class="form-error"')
+    return html[start : html.index("</p>", start)]
 
 
 @pytest.mark.parametrize(
@@ -120,22 +117,6 @@ def test_blank_fields_are_rejected(client: FlaskClient, user_a: User, email: str
     html = response.get_data(as_text=True)
     assert message in html
     assert LOGIN_FAILED_HTML not in html
-    assert not is_logged_in(client)
-
-
-def test_missing_and_enormous_fields_do_not_crash(client: FlaskClient, user_a: User) -> None:
-    token = csrf_token(client, "/auth/login")
-    assert client.post("/auth/login", data={"csrf_token": token}).status_code == 200
-
-    big = "x" * 100_000
-    response = client.post("/auth/login", data={"csrf_token": token, "email": big, "password": big})
-    assert response.status_code in (200, 413)
-    assert not is_logged_in(client)
-
-
-def test_login_without_csrf_token_is_rejected(client: FlaskClient, user_a: User) -> None:
-    response = client.post("/auth/login", data={"email": "a@example.com", "password": PASSWORD})
-    assert response.status_code == 400
     assert not is_logged_in(client)
 
 
@@ -225,12 +206,6 @@ def test_logout_by_get_is_not_allowed(client: FlaskClient, user_a: User) -> None
     assert is_logged_in(client)
 
 
-def test_logout_without_csrf_token_is_rejected(client: FlaskClient, user_a: User) -> None:
-    login(client, "a@example.com")
-    assert client.post("/auth/logout").status_code == 400
-    assert is_logged_in(client)
-
-
 def test_nav_follows_login_state(client: FlaskClient, user_a: User) -> None:
     def nav(path: str) -> str:
         html = client.get(path).get_data(as_text=True)
@@ -304,11 +279,3 @@ def test_session_cookie_flags_after_login(client: FlaskClient, user_a: User) -> 
     assert "HttpOnly" in cookie
     assert "SameSite=Lax" in cookie
     assert "Secure" not in cookie  # testing runs over plain http
-
-
-def test_production_session_cookie_is_secure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("APP_ENV", raising=False)
-    app = create_app("production", TEST_SETTINGS)
-    assert app.config["SESSION_COOKIE_SECURE"] is True
-    assert app.config["SESSION_COOKIE_HTTPONLY"] is True
-    assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"

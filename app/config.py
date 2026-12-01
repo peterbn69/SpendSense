@@ -15,6 +15,7 @@ class Config:
     LOG_LEVEL = "INFO"
     RATELIMIT_ENABLED = True
     RATELIMIT_HEADERS_ENABLED = True
+    PROXY_COUNT = 0  # proxies in front of the app that add X-Forwarded-For
 
 
 class DevelopmentConfig(Config):
@@ -31,6 +32,7 @@ class TestingConfig(Config):
 class ProductionConfig(Config):
     DEBUG = False
     SESSION_COOKIE_SECURE = True
+    PROXY_COUNT = 1  # Render's load balancer; check the "Failed login from" log shows your own IP after deploying
 
 
 CONFIGS: dict[str, type[Config]] = {

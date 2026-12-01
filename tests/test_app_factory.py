@@ -20,10 +20,6 @@ def test_landing_page_renders(client: FlaskClient) -> None:
     assert b"See where your money goes" in response.data
 
 
-def test_unknown_url_is_404(client: FlaskClient) -> None:
-    assert client.get("/no-such-page").status_code == 404
-
-
 def test_all_blueprints_registered(app: Flask) -> None:
     assert set(app.blueprints) == {"public", "auth", "expenses", "dashboard"}
 
@@ -37,12 +33,6 @@ def test_extensions_initialized(app: Flask) -> None:
 def test_testing_config(app: Flask) -> None:
     assert app.testing is True
     assert app.debug is False
-
-
-def test_production_config_has_debug_off(clean_env: pytest.MonkeyPatch) -> None:
-    app = create_app("production", TEST_SETTINGS)
-    assert app.debug is False
-    assert app.testing is False
 
 
 def test_app_env_defaults_to_production(clean_env: pytest.MonkeyPatch) -> None:

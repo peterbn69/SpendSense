@@ -38,6 +38,7 @@ def test_page_uses_semantic_layout(client: FlaskClient, path: str) -> None:
     assert response.status_code == 200
     page = _parse(response.get_data(as_text=True))
     assert {"header", "nav", "main", "footer"} <= page.tags
+    assert page.stylesheets == ["/static/css/style.css"]  # served: see test_static_files_are_served
 
 
 @pytest.mark.parametrize("path", PAGES)
@@ -55,11 +56,19 @@ def test_landing_page_links_to_sign_up_and_log_in(client: FlaskClient) -> None:
     assert "/auth/login" in page.links
 
 
-def test_stylesheet_is_served(client: FlaskClient) -> None:
-    (href,) = _parse(client.get("/").get_data(as_text=True)).stylesheets
-    response = client.get(href)
+@pytest.mark.parametrize(
+    ("path", "mimetype"),
+    [
+        ("/static/css/style.css", "css"),
+        ("/static/js/running-total.js", "javascript"),
+        ("/static/js/live-validation.js", "javascript"),
+        ("/static/js/category-filter.js", "javascript"),
+    ],
+)
+def test_static_files_are_served(client: FlaskClient, path: str, mimetype: str) -> None:
+    response = client.get(path)
     assert response.status_code == 200
-    assert response.mimetype == "text/css"
+    assert mimetype in response.mimetype
     response.close()
 
 

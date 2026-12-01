@@ -4,8 +4,10 @@ from typing import Any
 
 from flask import Flask, Response, abort, render_template, request
 from flask.logging import default_handler
+from flask_login import current_user
 from flask_wtf.csrf import CSRFError
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app import models  # noqa: F401
 from app.blueprints.auth import bp as auth_bp
@@ -33,6 +35,11 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
+    # Only this site's own files run or load. Styles also allow inline `style=` for the dashboard bar widths.
+    "Content-Security-Policy": (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
 }
 
 
@@ -43,6 +50,11 @@ def create_app(config_name: str | None = None, overrides: Mapping[str, Any] | No
     if overrides:
         app.config.update(overrides)
     validate_settings(app.config)
+
+    # Behind a proxy, take the client's address from X-Forwarded-For, so the rate limit and the logs
+    # see each visitor rather than the proxy. Without a proxy, the header is ignored: anyone could fake it.
+    if app.config["PROXY_COUNT"]:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=app.config["PROXY_COUNT"])
 
     _configure_logging(app)
     _init_extensions(app)
@@ -80,16 +92,20 @@ def _register_request_hooks(app: Flask) -> None:
     def reject_nul_characters() -> None:
         # PostgreSQL text can't hold a NUL character, so such input would fail at the database as a 500.
         # No real form value contains one; refuse the request up front instead.
+        # multi=True: every value of a repeated field, not only the first.
         for values in (request.args, request.form):
-            if any("\x00" in value for value in values.values() if isinstance(value, str)):
-                abort(400)
-            if any("\x00" in key for key in values):
-                abort(400)
+            for key, value in values.items(multi=True):
+                if "\x00" in key or "\x00" in value:
+                    abort(400)
 
     @app.after_request
     def add_security_headers(response: Response) -> Response:
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        # A logged-in page holds the user's spending: keep it out of the browser cache, so Back after
+        # logging out can't show it. Static files stay cacheable.
+        if request.endpoint != "static" and current_user.is_authenticated:
+            response.headers["Cache-Control"] = "no-store"
         return response
 
 
