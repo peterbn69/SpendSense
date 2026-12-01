@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from flask import Flask, abort, request, request_started
+from flask import Flask, abort, request_started
 from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func, select, text
@@ -262,35 +262,6 @@ def test_logged_in_pages_are_not_cached(client: FlaskClient, user_a: User) -> No
     response.close()
 
 
-# --- Client address behind a proxy -----------------------------------------------------------------
-
-
-def _remote_addr_app(config_name: str) -> Flask:
-    app = create_app(config_name, TEST_SETTINGS)
-    app.add_url_rule("/remote-addr-test", "remote_addr_test", lambda: request.remote_addr or "")
-    return app
-
-
-def test_production_takes_the_client_address_from_the_proxy(no_env: pytest.MonkeyPatch) -> None:
-    client = _remote_addr_app("production").test_client()
-    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "203.0.113.7"})
-    assert response.get_data(as_text=True) == "203.0.113.7"
-
-
-def test_production_trusts_only_the_last_proxy_hop(no_env: pytest.MonkeyPatch) -> None:
-    # A client can put anything in the header; the proxy appends the real address last.
-    client = _remote_addr_app("production").test_client()
-    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "6.6.6.6, 203.0.113.7"})
-    assert response.get_data(as_text=True) == "203.0.113.7"
-
-
-@pytest.mark.parametrize("config_name", ["development", "testing"])
-def test_without_a_proxy_the_header_is_ignored(no_env: pytest.MonkeyPatch, config_name: str) -> None:
-    client = _remote_addr_app(config_name).test_client()
-    response = client.get("/remote-addr-test", headers={"X-Forwarded-For": "203.0.113.7"})
-    assert response.get_data(as_text=True) == "127.0.0.1"
-
-
 # --- Logging ---------------------------------------------------------------------------------------
 
 
@@ -365,18 +336,7 @@ def test_development_allows_a_short_secret_key(no_env: pytest.MonkeyPatch) -> No
 @pytest.fixture
 def limited_client(database_url: str, _schema: None) -> Iterator[FlaskClient]:
     """A client whose app has the rate limit on, with fresh counts."""
-    yield from _limited_client(database_url)
-
-
-@pytest.fixture
-def proxied_limited_client(database_url: str, _schema: None) -> Iterator[FlaskClient]:
-    """The same, with the app behind one proxy, as in production."""
-    yield from _limited_client(database_url, PROXY_COUNT=1)
-
-
-def _limited_client(database_url: str, **overrides: object) -> Iterator[FlaskClient]:
-    settings = {**TEST_SETTINGS, "SQLALCHEMY_DATABASE_URI": database_url, "RATELIMIT_ENABLED": True, **overrides}
-    app = create_app("testing", settings)
+    app = create_app("testing", {**TEST_SETTINGS, "SQLALCHEMY_DATABASE_URI": database_url, "RATELIMIT_ENABLED": True})
     request_started.connect(_empty_g, app, weak=False)
     with app.app_context():
         limiter.reset()
@@ -390,19 +350,9 @@ def _limited_client(database_url: str, **overrides: object) -> Iterator[FlaskCli
     request_started.disconnect(_empty_g, app)
 
 
-def _bad_login(client: FlaskClient, headers: dict[str, str] | None = None) -> TestResponse:
+def _bad_login(client: FlaskClient) -> TestResponse:
     token = csrf_token(client, "/auth/login")
-    data = {"email": "nobody@example.com", "password": "nope", "csrf_token": token}
-    return client.post("/auth/login", data=data, headers=headers)
-
-
-def test_behind_the_proxy_each_visitor_has_their_own_limit(proxied_limited_client: FlaskClient) -> None:
-    # Every request reaches the app from the proxy's address; only X-Forwarded-For tells visitors apart.
-    first, second = {"X-Forwarded-For": "203.0.113.1"}, {"X-Forwarded-For": "203.0.113.2"}
-    for _ in range(5):
-        assert _bad_login(proxied_limited_client, first).status_code == 200
-    assert _bad_login(proxied_limited_client, first).status_code == 429
-    assert _bad_login(proxied_limited_client, second).status_code == 200
+    return client.post("/auth/login", data={"email": "nobody@example.com", "password": "nope", "csrf_token": token})
 
 
 def test_sixth_failed_login_in_a_minute_is_refused(

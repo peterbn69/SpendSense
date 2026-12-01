@@ -4,7 +4,7 @@ A personal expense tracker that shows where your money went this month, forecast
 
 Built with Python, Flask and PostgreSQL. Server-rendered pages that work without JavaScript; small vanilla-JS scripts make them livelier.
 
-> **Status:** `v1.0.0-rc.1`, feature-complete and hardened. Deployment is the next step.
+> **Status:** `v1.0.0`, complete and hardened. It runs locally with `flask run`; it isn't deployed to a host.
 
 ## Features
 
@@ -33,7 +33,6 @@ Both are pure functions in `app/analytics/`, with no Flask or database, so they'
 | Database | PostgreSQL via Flask-SQLAlchemy (SQLAlchemy 2.0 style) and psycopg 3; migrations with Flask-Migrate (Alembic) |
 | Security | Argon2 password hashing (`argon2-cffi`), Flask-Limiter on login and registration |
 | Front end | Semantic HTML, mobile-first CSS, vanilla JavaScript (no build step, no framework) |
-| Server | Gunicorn |
 | Tests | pytest against a real PostgreSQL database |
 | Code style | Ruff for formatting and linting (120-character lines, set in `pyproject.toml`) |
 
@@ -60,7 +59,7 @@ app/
 └── models.py       User and Expense
 migrations/         Alembic migrations
 tests/              pytest suite
-wsgi.py             entry point for Gunicorn
+wsgi.py             entry point (FLASK_APP=wsgi)
 ```
 
 ### Design decisions
@@ -145,7 +144,7 @@ The suite runs against PostgreSQL, not SQLite, so the database's `CHECK` constra
 - **Bad input:** every form is fed blank, negative, enormous, non-numeric and hostile input, and none of it produces a 500.
 - **Time:** "today" is judged in the app's timezone, with time faked through `app/clock.py`.
 - **Analytics:** edge cases for the forecast (fewer than 3 months) and the z-score (fewer than 5 points, a standard deviation of 0).
-- **Security:** CSRF checks, the login and registration rate limits, the production config (debug off, secure cookies, the client address behind a proxy), security headers including the Content-Security-Policy, and no caching of logged-in pages.
+- **Security:** CSRF checks, the login and registration rate limits, the production config (debug off, secure cookies), security headers including the Content-Security-Policy, and no caching of logged-in pages.
 
 Ruff checks the code style. `migrations/` is left out, so migrations that have already been applied are never rewritten.
 
@@ -164,19 +163,6 @@ ruff check .
 - A Content-Security-Policy lets pages run only this site's own scripts, and logged-in pages are never cached, so Back after logging out can't show them.
 - No secrets in the code or in git: every setting comes from environment variables.
 - Logs record failed logins by IP only, never the email that was typed.
-
-## Production
-
-Run the app with Gunicorn on a Linux host, with every setting in environment variables and `APP_ENV=production`, and run migrations on every deploy:
-
-```bash
-flask db upgrade
-gunicorn wsgi:app
-```
-
-The production config trusts one proxy in front of the app (`PROXY_COUNT` in `app/config.py`) for the client's IP address, which the rate limits and logs use. Change it if your host puts more or fewer proxies in front.
-
-Gunicorn doesn't run natively on Windows; use `flask run` there for development.
 
 ## License
 

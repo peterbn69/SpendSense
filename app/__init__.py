@@ -7,7 +7,6 @@ from flask.logging import default_handler
 from flask_login import current_user
 from flask_wtf.csrf import CSRFError
 from werkzeug.exceptions import HTTPException
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app import models  # noqa: F401
 from app.blueprints.auth import bp as auth_bp
@@ -62,11 +61,6 @@ def create_app(config_name: str | None = None, overrides: Mapping[str, Any] | No
     if overrides:
         app.config.update(overrides)
     validate_settings(app.config)
-
-    # Behind a proxy, take the client's address from X-Forwarded-For, so the rate limit and the logs
-    # see each visitor rather than the proxy. Without a proxy, the header is ignored: anyone could fake it.
-    if app.config["PROXY_COUNT"]:
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=app.config["PROXY_COUNT"])
 
     _configure_logging(app)
     _init_extensions(app)
