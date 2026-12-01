@@ -6,24 +6,27 @@ from decimal import Decimal
 
 from app import categories, clock
 from app.extensions import db
-from app.models import Expense
+from app.models import MAX_ID, Expense
 from app.repositories import expenses
 
+# The one place the amount limit is set. The messages, the form hint and the browser scripts all derive from it.
 AMOUNT_LIMIT = Decimal(1000000)
+AMOUNT_LIMIT_CENTS = int(AMOUNT_LIMIT * 100)  # for the scripts, which add money as integer cents
 MIN_DATE = date(2000, 1, 1)
 NOTE_MAX_LENGTH = 200
-MAX_EXPENSE_ID = 2**63 - 1
 
 AMOUNT_REQUIRED_MESSAGE = "Enter an amount."
 AMOUNT_FORMAT_MESSAGE = "Enter a number, like 12.50."
 AMOUNT_POSITIVE_MESSAGE = "Enter an amount above 0."
 AMOUNT_PLACES_MESSAGE = "Use at most 2 decimal places."
-AMOUNT_LIMIT_MESSAGE = "Enter an amount under 1,000,000."
+AMOUNT_LIMIT_MESSAGE = f"Enter an amount under {AMOUNT_LIMIT:,}."
+AMOUNT_HINT = f"Above 0 and under {AMOUNT_LIMIT:,}, with up to 2 decimals."
 CATEGORY_MESSAGE = "Choose a category."
 DATE_REQUIRED_MESSAGE = "Enter the date of the expense."
 DATE_FUTURE_MESSAGE = "The date can't be in the future."
 DATE_TOO_EARLY_MESSAGE = f"Use a date on or after {MIN_DATE:%B} {MIN_DATE.day}, {MIN_DATE.year}."
 NOTE_LENGTH_MESSAGE = f"Use at most {NOTE_MAX_LENGTH} characters."
+NOTE_HINT = f"Up to {NOTE_MAX_LENGTH} characters."
 
 # Plain digits with an optional decimal part: no signs, exponents, NaN or Infinity.
 # re.ASCII: without it \d also matches digits such as "１２" or "٣", which Decimal would accept.
@@ -94,7 +97,7 @@ def month_totals(user_id: int, exclude_expense_id: int | None = None) -> dict[da
 
 def get_expense(user_id: int, expense_id: int) -> Expense | None:
     # The user's expense, or None if it is missing, someone else's, or the id is out of range.
-    if not 1 <= expense_id <= MAX_EXPENSE_ID:
+    if not 1 <= expense_id <= MAX_ID:
         return None
     return expenses.get(user_id, expense_id)
 
@@ -112,7 +115,7 @@ def update(
 ) -> Expense | None:
     # The changed expense, or None if it isn't the user's (the caller answers 404).
     # The repository's update finds the expense itself, so only the id range is checked here.
-    if not 1 <= expense_id <= MAX_EXPENSE_ID:
+    if not 1 <= expense_id <= MAX_ID:
         return None
     note = note.strip()
     _check(amount, category, spent_on, note)
@@ -123,7 +126,7 @@ def update(
 
 def delete(user_id: int, expense_id: int) -> bool:
     # True if the user's expense was deleted; False if it isn't theirs (the caller answers 404).
-    if not 1 <= expense_id <= MAX_EXPENSE_ID:
+    if not 1 <= expense_id <= MAX_ID:
         return False
     deleted = expenses.delete_one(user_id, expense_id)
     db.session.commit()

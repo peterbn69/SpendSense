@@ -150,10 +150,40 @@ def test_form_hands_the_server_rules_to_live_validation(client_a: FlaskClient) -
     assert isinstance(rules, dict)
     assert rules["amount"]["places"] == expenses.AMOUNT_PLACES_MESSAGE
     assert rules["amount"]["limit"] == expenses.AMOUNT_LIMIT_MESSAGE
+    assert rules["amount"]["max_cents"] == 100_000_000
     assert rules["spent_on"]["future"] == expenses.DATE_FUTURE_MESSAGE
     assert rules["spent_on"]["min"] == "2000-01-01"
     assert rules["spent_on"]["max"] == "2026-11-21"
     assert rules["note"]["max_length"] == 200
+
+
+def test_limit_text_is_built_from_the_limits() -> None:
+    assert expenses.AMOUNT_LIMIT_CENTS == expenses.AMOUNT_LIMIT * 100
+    assert "1,000,000" in expenses.AMOUNT_LIMIT_MESSAGE
+    assert "1,000,000" in expenses.AMOUNT_HINT
+    assert expenses.NOTE_HINT == "Up to 200 characters."
+
+
+def test_pages_and_scripts_take_the_limits_from_the_service(
+    client_a: FlaskClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Change the service's values: every place the browser sees them must follow, so none is a copy.
+    monkeypatch.setattr(expenses, "AMOUNT_LIMIT_CENTS", 5000)
+    monkeypatch.setattr(expenses, "AMOUNT_LIMIT_MESSAGE", "Enter an amount under 50.")
+    monkeypatch.setattr(expenses, "AMOUNT_HINT", "Above 0 and under 50.")
+    monkeypatch.setattr(expenses, "NOTE_HINT", "Up to 9 characters.")
+
+    form = client_a.get("/expenses/new").get_data(as_text=True)
+    rules = _data(form, "data-live-validation")
+    assert isinstance(rules, dict)
+    assert rules["amount"]["max_cents"] == 5000
+    assert rules["amount"]["limit"] == "Enter an amount under 50."
+    assert _attr(form, "data-limit-cents") == "5000"
+    assert "Above 0 and under 50." in form
+    assert "Up to 9 characters." in form
+
+    landing = client_a.get("/").get_data(as_text=True)
+    assert _attr(landing, "data-limit-cents") == "5000"
 
 
 def test_amount_is_a_text_box_with_a_decimal_keypad(client_a: FlaskClient) -> None:

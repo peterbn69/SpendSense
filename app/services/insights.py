@@ -104,7 +104,7 @@ def recent_unusual(user_id: int) -> list[UnusualExpense]:
     if not flags:
         return []
     since = clock.today() - timedelta(days=UNUSUAL_DAYS - 1)
-    return [UnusualExpense(e, flags[e.id]) for e in expenses.list_since(user_id, since) if e.id in flags]
+    return [UnusualExpense(e, flags[e.id]) for e in expenses.list_for_user(user_id, since=since) if e.id in flags]
 
 
 def next_month_forecast(user_id: int) -> Forecast:

@@ -24,7 +24,7 @@
         <input class="field-input" id="demo-amount" type="text" inputmode="decimal" autocomplete="off"
                placeholder="12.50" aria-describedby="demo-amount-hint">
       </div>
-      {{ running_total(demo_totals, demo_month, demo_total, "demo-amount") }}
+      {{ running_total(demo_totals, demo_month, demo_total, amount_limit_cents, "demo-amount") }}
     </section>
   </div>
 

@@ -5,13 +5,12 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
-from app.models import User
+from app.models import MAX_ID, User
 from app.repositories import users
 
 EMAIL_UNIQUE_CONSTRAINT = "uq_users_email"
 PASSWORD_MIN_LENGTH = 8
 PASSWORD_MAX_LENGTH = 128
-_MAX_USER_ID = 2**63 - 1
 
 _hasher = PasswordHasher()
 
@@ -72,7 +71,7 @@ def load_user(user_id: str) -> User | None:
         id_ = int(user_id)
     except (TypeError, ValueError):
         return None
-    if not 1 <= id_ <= _MAX_USER_ID:
+    if not 1 <= id_ <= MAX_ID:
         return None
     return users.get_by_id(id_)
 

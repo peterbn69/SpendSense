@@ -5,14 +5,13 @@
 
   var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
     "October", "November", "December"];
-  var LIMIT_CENTS = 100000000; // amounts must be under 1,000,000.00
 
-  // "12", "12.5", "12.50", ".5" -> cents; anything else -> null
-  function amountToCents(text) {
+  // "12", "12.5", "12.50", ".5" -> cents, if above 0 and under the limit; anything else -> null
+  function amountToCents(text, limitCents) {
     var match = /^(\d*)(?:\.(\d{1,2}))?$/.exec(text.trim());
     if (!match || (match[1] === "" && match[2] === undefined)) return null;
     var cents = Number(match[1] || "0") * 100 + Number(((match[2] || "") + "00").slice(0, 2));
-    return cents > 0 && cents < LIMIT_CENTS ? cents : null;
+    return cents > 0 && cents < limitCents ? cents : null;
   }
 
   // Totals from the server are always "digits.two digits"; anything else counts as zero.
@@ -38,9 +37,11 @@
     var amountInput = document.getElementById(output.dataset.amountInput || "");
     var dateInput = document.getElementById(output.dataset.dateInput || "");
     var defaultMonth = output.dataset.month;
+    var limitCents = Number(output.dataset.limitCents); // the server's amount limit; NaN if missing
     var monthSlot = output.querySelector("[data-running-total-month]");
     var valueSlot = output.querySelector("[data-running-total-value]");
     if (!amountInput || !monthSlot || !valueSlot || !/^\d{4}-\d{2}$/.test(defaultMonth || "")) return;
+    if (!(limitCents > 0)) return; // keep the server's text
 
     function currentMonth() {
       // A date input's value is "" until it holds a complete, real date.
@@ -50,7 +51,7 @@
 
     function update() {
       var month = currentMonth();
-      var cents = totalToCents(totals[month] || "0.00") + (amountToCents(amountInput.value) || 0);
+      var cents = totalToCents(totals[month] || "0.00") + (amountToCents(amountInput.value, limitCents) || 0);
       monthSlot.textContent = monthLabel(month);
       valueSlot.textContent = formatCents(cents);
     }

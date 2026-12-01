@@ -4,6 +4,7 @@ from flask import Blueprint, render_template
 
 from app import clock
 from app.formatting import month_key
+from app.services import expenses
 
 bp = Blueprint("public", __name__)
 
@@ -19,4 +20,5 @@ def index() -> str:
         demo_month=month,
         demo_total=DEMO_MONTH_TOTAL,
         demo_totals={month_key(month): f"{DEMO_MONTH_TOTAL:.2f}"},
+        amount_limit_cents=expenses.AMOUNT_LIMIT_CENTS,
     )

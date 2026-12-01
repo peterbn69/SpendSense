@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 from flask import Flask, Response, abort, render_template, request
 from flask.logging import default_handler
@@ -22,12 +22,24 @@ from app.services import auth
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
-# Friendly wording for HTTP errors without a page of their own
-ERROR_PAGES: dict[int, tuple[str, str]] = {
+# Every error page is errors/error.html: a heading, then one paragraph per remaining string.
+ERROR_PAGES: dict[int, tuple[str, ...]] = {
+    400: (
+        "Request not accepted",
+        "We couldn't understand that request, so nothing was changed. Please go back and try again.",
+    ),
+    403: ("Not allowed", "You don't have permission to do that."),
+    404: ("Page not found", "We couldn't find that page. The link may be wrong, or the page may have moved."),
     405: ("That doesn't work here", "That page can't be used this way. Please use the links and buttons on the site."),
     413: ("That was too much", "That submission was too large to accept. Please shorten it and try again."),
     429: ("Too many attempts", "Please wait a minute, then try again."),
+    500: ("Something went wrong", "Sorry, something went wrong on our side. Please try again in a moment."),
 }
+CSRF_ERROR_PAGE = (
+    "This form has expired",
+    "For your security, forms expire after a while or when you log in or out in another tab. Nothing was saved.",
+    "Go back, reload the page, and try again.",
+)
 DEFAULT_ERROR_PAGE = ("Something went wrong", "That request didn't work. Please go back and try again.")
 
 # Headers that cost nothing and close common holes
@@ -109,40 +121,34 @@ def _register_request_hooks(app: Flask) -> None:
         return response
 
 
+ErrorResponse = tuple[str, int, list[tuple[str, str]]]
+
+
+def _error_page(error: HTTPException, page: tuple[str, ...] | None = None) -> ErrorResponse:
+    # Flask passes handlers only errors with a code; it returns redirects and codeless errors itself.
+    code = cast(int, error.code)
+    heading, *paragraphs = page or ERROR_PAGES.get(code, DEFAULT_ERROR_PAGE)
+    # Keep the error's own headers (e.g. Allow on a 405), but not its plain-text Content-Type.
+    headers = [(name, value) for name, value in error.get_headers() if name.lower() != "content-type"]
+    return render_template("errors/error.html", heading=heading, paragraphs=paragraphs), code, headers
+
+
 def _register_error_handlers(app: Flask) -> None:
     @app.errorhandler(400)
-    def bad_request(error: HTTPException) -> tuple[str, int]:
-        csrf_failed = isinstance(error, CSRFError)
-        if csrf_failed:
+    def bad_request(error: HTTPException) -> ErrorResponse:
+        if isinstance(error, CSRFError):
             app.logger.warning("Rejected %s %s: missing or expired CSRF token", request.method, request.path)
-        return render_template("errors/400.html", csrf_failed=csrf_failed), 400
-
-    @app.errorhandler(403)
-    def forbidden(error: HTTPException) -> tuple[str, int]:
-        return render_template("errors/403.html"), 403
-
-    @app.errorhandler(404)
-    def not_found(error: HTTPException) -> tuple[str, int]:
-        return render_template("errors/404.html"), 404
-
-    @app.errorhandler(429)
-    def too_many_requests(error: HTTPException) -> tuple[str, int]:
-        app.logger.warning("Rate limit hit: %s %s from %s", request.method, request.path, request.remote_addr)
-        heading, message = ERROR_PAGES[429]
-        return render_template("errors/error.html", heading=heading, message=message), 429
+            return _error_page(error, CSRF_ERROR_PAGE)
+        return _error_page(error)
 
     @app.errorhandler(HTTPException)
-    def other_http_error(error: HTTPException) -> tuple[str, int, list[tuple[str, str]]] | HTTPException:
-        code = error.code or 500
-        if code < 400:
-            return error  # redirects and the like pass through unchanged
-        heading, message = ERROR_PAGES.get(code, DEFAULT_ERROR_PAGE)
-        # Keep the error's own headers (e.g. Allow on a 405), but not its plain-text Content-Type.
-        headers = [(name, value) for name, value in error.get_headers() if name.lower() != "content-type"]
-        return render_template("errors/error.html", heading=heading, message=message), code, headers
+    def http_error(error: HTTPException) -> ErrorResponse:
+        if error.code == 429:
+            app.logger.warning("Rate limit hit: %s %s from %s", request.method, request.path, request.remote_addr)
+        return _error_page(error)
 
     @app.errorhandler(500)
-    def internal_error(error: HTTPException) -> tuple[str, int]:
+    def internal_error(error: HTTPException) -> ErrorResponse:
         # Flask has already logged the exception with its traceback.
         db.session.rollback()
-        return render_template("errors/500.html"), 500
+        return _error_page(error)

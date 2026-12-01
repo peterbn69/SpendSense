@@ -13,14 +13,13 @@ from app.blueprints.expenses.forms import (
     ExpenseForm,
 )
 from app.formatting import month_totals_for_script
-from app.models import Expense
+from app.models import MAX_ID, Expense
 from app.services import expenses, insights
-from app.services.expenses import MAX_EXPENSE_ID
 
 bp = Blueprint("expenses", __name__)
 
 # Ids outside BIGINT never match a route, so they get the 404 page before reaching the database.
-_ID = f"<int(min=1, max={MAX_EXPENSE_ID}):expense_id>"
+_ID = f"<int(min=1, max={MAX_ID}):expense_id>"
 
 
 @bp.get("/")
@@ -120,6 +119,9 @@ def _render_form(form: ExpenseForm, title: str, action: str, expense: Expense | 
         month_totals=month_totals_for_script(totals),
         month=month,
         start_total=start_total,
+        amount_hint=expenses.AMOUNT_HINT,
+        note_hint=expenses.NOTE_HINT,
+        amount_limit_cents=expenses.AMOUNT_LIMIT_CENTS,
         validation=_validation_rules(),
     )
 
@@ -133,6 +135,7 @@ def _validation_rules() -> dict[str, object]:
             "positive": expenses.AMOUNT_POSITIVE_MESSAGE,
             "places": expenses.AMOUNT_PLACES_MESSAGE,
             "limit": expenses.AMOUNT_LIMIT_MESSAGE,
+            "max_cents": expenses.AMOUNT_LIMIT_CENTS,
         },
         "category": {"required": expenses.CATEGORY_MESSAGE},
         "spent_on": {

@@ -48,12 +48,13 @@ def test_amounts_for_user(db: SQLAlchemy, user_a: User, user_b: User) -> None:
     ]
 
 
-def test_list_since_is_inclusive_and_newest_first(db: SQLAlchemy, user_a: User, user_b: User) -> None:
+def test_list_for_user_since_is_inclusive_and_newest_first(db: SQLAlchemy, user_a: User, user_b: User) -> None:
     _add(user_a, "1.00", date(2026, 8, 23))
     on_the_day = _add(user_a, "1.00", date(2026, 8, 24))
     later = _add(user_a, "1.00", date(2026, 9, 1))
     _add(user_b, "1.00", date(2026, 9, 2))
-    assert [e.id for e in expenses_repo.list_since(user_a.id, date(2026, 8, 24))] == [later.id, on_the_day.id]
+    since = date(2026, 8, 24)
+    assert [e.id for e in expenses_repo.list_for_user(user_a.id, since=since)] == [later.id, on_the_day.id]
 
 
 # --- Service ---------------------------------------------------------------------------------------

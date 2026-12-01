@@ -35,9 +35,12 @@ def get(user_id: int, expense_id: int) -> Expense | None:
     return db.session.scalar(select(Expense).where(Expense.id == expense_id, Expense.user_id == user_id))
 
 
-def list_for_user(user_id: int) -> list[Expense]:
-    query = select(Expense).where(Expense.user_id == user_id).order_by(Expense.spent_on.desc(), Expense.id.desc())
-    return list(db.session.scalars(query))
+def list_for_user(user_id: int, since: date | None = None) -> list[Expense]:
+    # The user's expenses, newest first; with `since`, only those on or after that day.
+    query = select(Expense).where(Expense.user_id == user_id)
+    if since is not None:
+        query = query.where(Expense.spent_on >= since)
+    return list(db.session.scalars(query.order_by(Expense.spent_on.desc(), Expense.id.desc())))
 
 
 def count_for_user(user_id: int) -> int:
@@ -108,13 +111,3 @@ def amounts_for_user(user_id: int) -> list[tuple[int, str, Decimal]]:
     # (id, category, amount) for every one of the user's expenses: the input for anomaly flags.
     query = select(Expense.id, Expense.category, Expense.amount).where(Expense.user_id == user_id)
     return [(expense_id, category, amount) for expense_id, category, amount in db.session.execute(query)]
-
-
-def list_since(user_id: int, since: date) -> list[Expense]:
-    # The user's expenses on or after `since`, newest first.
-    query = (
-        select(Expense)
-        .where(Expense.user_id == user_id, Expense.spent_on >= since)
-        .order_by(Expense.spent_on.desc(), Expense.id.desc())
-    )
-    return list(db.session.scalars(query))

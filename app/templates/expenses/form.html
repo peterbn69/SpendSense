@@ -10,11 +10,11 @@
 
     <form method="post" action="{{ action }}" data-live-validation='{{ validation | tojson }}'>
       {{ form.csrf_token }}
-      {{ field(form.amount, hint="Above 0 and under 1,000,000, with up to 2 decimals.") }}
-      {{ running_total(month_totals, month, start_total, form.amount.id, form.spent_on.id) }}
+      {{ field(form.amount, hint=amount_hint) }}
+      {{ running_total(month_totals, month, start_total, amount_limit_cents, form.amount.id, form.spent_on.id) }}
       {{ field(form.category) }}
       {{ field(form.spent_on, hint="Today or earlier.") }}
-      {{ field(form.note, hint="Up to 200 characters.") }}
+      {{ field(form.note, hint=note_hint) }}
       {{ form.submit(class="button") }}
     </form>
 

@@ -20,7 +20,9 @@
       var whole = match[1].replace(/^0+/, "");
       var fraction = match[2] || "";
       if (!whole && /^0*$/.test(fraction)) return r.positive;
-      if (whole.length > 6) return r.limit;
+      // In whole cents, so no floats. Digits past the cents can't lift an amount under the limit to it.
+      var cents = Number(whole || "0") * 100 + Number((fraction + "00").slice(0, 2));
+      if (cents >= r.max_cents) return r.limit;
       if (fraction.length > 2) return r.places;
       return "";
     },

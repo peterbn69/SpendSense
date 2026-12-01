@@ -19,6 +19,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app import categories
 from app.extensions import db
 
+MAX_ID = 2**63 - 1
+
 
 class User(UserMixin, db.Model):
     __tablename__ = "users"
